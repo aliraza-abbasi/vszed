@@ -456,6 +456,7 @@ impl ThreadView {
             return false;
         }
         !tool_call.content().iter().any(|content| match content {
+            ToolCallContent::Text { markdown, .. } => !markdown.read(cx).source().trim().is_empty(),
             ToolCallContent::ContentBlock { block, .. } => block.visible_content(cx),
             ToolCallContent::Diff(_)
             | ToolCallContent::LegacyDiff { .. }

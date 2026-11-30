@@ -1329,6 +1329,18 @@ pub(crate) fn tool_output_text(
     let mut sections = Vec::new();
     for content in tool_call.content() {
         match content {
+            // Adjacent text items arrive as one Markdown document. Each item is
+            // still its own section, so the display text matching `skip_text`
+            // (the Bash description) can be left out.
+            ToolCallContent::Text { fragments, .. } => {
+                for fragment in fragments {
+                    let text = fragment.content.text.trim();
+                    if text.is_empty() || skip_text.is_some_and(|skip| skip.trim() == text) {
+                        continue;
+                    }
+                    sections.push(strip_code_fence(text).to_string());
+                }
+            }
             ToolCallContent::ContentBlock { block, .. } => {
                 if block.image().is_some() {
                     continue;

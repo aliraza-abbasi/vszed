@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use acp_thread::{ElicitationEntryId, ToolCall, ToolCallStatus};
-use agent_client_protocol::v2::schema as acp_v2;
+use agent_client_protocol::{schema::IndexMap, v2::schema as acp_v2};
 use editor::Editor;
 use gpui::{App, Entity, EntityId, Pixels, ScrollHandle, SharedString, Task};
 
@@ -339,8 +339,8 @@ pub(crate) fn response_content(
     fields: &[QuestionFields],
     selections: &[Vec<usize>],
     other_texts: &[String],
-) -> BTreeMap<String, acp_v2::ElicitationContentValue> {
-    let mut content = BTreeMap::new();
+) -> IndexMap<String, acp_v2::ElicitationContentValue> {
+    let mut content = IndexMap::new();
     for (index, (question, fields)) in questions.iter().zip(fields).enumerate() {
         let selection = selections.get(index).map(Vec::as_slice).unwrap_or_default();
         let values = selection

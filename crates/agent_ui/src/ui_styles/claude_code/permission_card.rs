@@ -85,6 +85,7 @@ impl ThreadView {
                     .content()
                     .iter()
                     .find_map(|content| match content {
+                        ToolCallContent::Text { markdown, .. } => Some(markdown.clone()),
                         ToolCallContent::ContentBlock { block, .. } => block.markdown().cloned(),
                         _ => None,
                     })
