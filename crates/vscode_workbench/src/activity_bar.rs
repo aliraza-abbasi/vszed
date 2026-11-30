@@ -247,7 +247,6 @@ impl ActivityBar {
                             return menu.item(ContextMenuEntry::new("Signing In…").disabled(true));
                         }
                         let client = client.clone();
-                        let workspace = workspace.clone();
                         return menu.entry("Sign In", None, move |_window, cx| {
                             sign_in(client.clone(), workspace.clone(), cx);
                         });
