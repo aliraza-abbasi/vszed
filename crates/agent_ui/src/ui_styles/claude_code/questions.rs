@@ -255,9 +255,9 @@ pub(crate) fn questions_from_input(raw_input: Option<&serde_json::Value>) -> Vec
         .collect()
 }
 
-/// The answer the extension records for one question: the chosen labels joined
-/// with ", ", with the typed text in place of "Other" (or "Other" itself when
-/// nothing was typed).
+/// The answer the extension records for one question: the chosen labels, with the
+/// typed text in place of "Other" (or "Other" itself when nothing was typed),
+/// joined as `join_multi_select_answer` does for a multi-select.
 pub(crate) fn answer_text(
     question: &Question,
     selection: &[usize],
@@ -280,7 +280,55 @@ pub(crate) fn answer_text(
             other_text.to_string()
         });
     }
-    (!parts.is_empty()).then(|| parts.join(", "))
+    if parts.is_empty() {
+        return None;
+    }
+    Some(if question.multi_select {
+        join_multi_select_answer(&parts)
+    } else {
+        parts.join(", ")
+    })
+}
+
+/// A multi-select answer as the CLI's AskUserQuestion writes it, and as
+/// claude-agent-acp sends it: items separated by ", ", where an item that
+/// contains the separator or a double quote is a JSON string, so a label like
+/// "Deeper, longer plan" stays one item.
+fn join_multi_select_answer(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| {
+            if item.contains(", ") || item.contains('"') {
+                serde_json::Value::String(item.clone()).to_string()
+            } else {
+                item.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Splits a multi-select answer the way `join_multi_select_answer` wrote it.
+/// `None` when a quoted item isn't a valid JSON string.
+fn split_multi_select_answer(answer: &str) -> Option<Vec<String>> {
+    let mut items = Vec::new();
+    let mut rest = answer;
+    loop {
+        let (item, remainder) = if rest.starts_with('"') {
+            let mut strings = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let item = strings.next()?.ok()?;
+            let consumed = strings.byte_offset();
+            (item, rest.get(consumed..)?)
+        } else {
+            let end = rest.find(", ").unwrap_or(rest.len());
+            (rest.get(..end)?.to_string(), rest.get(end..)?)
+        };
+        items.push(item);
+        if remainder.is_empty() {
+            return Some(items);
+        }
+        rest = remainder.strip_prefix(", ")?;
+    }
 }
 
 /// The accepted form's content: each question's options in the order they were
@@ -479,7 +527,8 @@ impl ReviewedAnswer {
 
 /// Splits a recorded answer into the options it names and typed text, as the
 /// extension does: a single choice is an option label or typed text; several
-/// choices are labels separated by ", " followed by any typed text.
+/// choices are items as `join_multi_select_answer` writes them, the typed text
+/// last.
 pub(crate) fn review_answer(question: &Question, answer: &str) -> ReviewedAnswer {
     let labels = question
         .options
@@ -500,40 +549,24 @@ pub(crate) fn review_answer(question: &Question, answer: &str) -> ReviewedAnswer
             }
         };
     }
-    // Labels that contain the separator make the answer ambiguous.
-    if question
-        .options
-        .iter()
-        .any(|option| option.label.contains(", "))
-    {
+    let Some(items) = split_multi_select_answer(answer) else {
         return ReviewedAnswer {
             picked: Vec::new(),
             typed: Some(answer.to_string()),
         };
-    }
+    };
     let mut picked = Vec::new();
-    let mut rest = answer;
-    loop {
-        let longest = labels
-            .iter()
-            .filter(|label| rest == **label || rest.starts_with(&format!("{label}, ")))
-            .max_by_key(|label| label.len());
-        let Some(label) = longest else {
-            break;
-        };
-        picked.push(label.to_string());
-        rest = rest.get(label.len()..).unwrap_or_default();
-        if rest.is_empty() {
-            return ReviewedAnswer {
-                picked,
-                typed: None,
-            };
+    let mut typed = Vec::new();
+    for item in items {
+        if labels.contains(&item.as_str()) {
+            picked.push(item);
+        } else {
+            typed.push(item);
         }
-        rest = rest.get(2..).unwrap_or_default();
     }
     ReviewedAnswer {
         picked,
-        typed: Some(rest.to_string()),
+        typed: (!typed.is_empty()).then(|| typed.join(", ")),
     }
 }
 
@@ -1031,6 +1064,11 @@ mod tests {
         );
         assert_eq!(answer_text(&single, &[2], ""), Some("Other".into()));
         assert_eq!(answer_text(&multi, &[2, 0, 3], "D"), Some("C, A, D".into()));
+        assert_eq!(
+            answer_text(&multi, &[0, 3], r#"first, then "later""#),
+            Some(r#"A, "first, then \"later\"""#.into()),
+            "an item with the separator or a quote is a JSON string, as claude-agent-acp sends it"
+        );
         assert_eq!(answer_text(&multi, &[], ""), None);
 
         let fields = vec![
@@ -1168,6 +1206,39 @@ mod tests {
         assert_eq!(parse_answers(&questions, NOT_ANSWERED), None);
     }
 
+    /// The card records a multi-select answer and the timeline reads it back:
+    /// every chosen option stays chosen, even one whose label contains ", ".
+    #[test]
+    fn test_multi_select_answer_round_trip() {
+        let multi = question(
+            true,
+            &[
+                "Sell it as a product",
+                "Many more lead sources",
+                "More autonomy",
+                "Deeper, longer plan",
+            ],
+        );
+        let other_row = multi.other_row();
+        let recorded = answer_text(
+            &multi,
+            &[1, 2, 3, other_row],
+            "my own use first, like a marketing team",
+        )
+        .expect("an answer is recorded");
+        assert_eq!(
+            review_answer(&multi, &recorded),
+            ReviewedAnswer {
+                picked: vec![
+                    "Many more lead sources".into(),
+                    "More autonomy".into(),
+                    "Deeper, longer plan".into(),
+                ],
+                typed: Some("my own use first, like a marketing team".into())
+            }
+        );
+    }
+
     #[test]
     fn test_review_answer() {
         let single = question(false, &["Postgres", "Redis"]);
@@ -1200,12 +1271,30 @@ mod tests {
                 typed: None
             }
         );
-        let ambiguous = question(true, &["A, B", "C"]);
+        let with_separator = question(true, &["Lead sources", "Deeper, longer plan", "C"]);
         assert_eq!(
-            review_answer(&ambiguous, "C"),
+            review_answer(&with_separator, "C"),
+            ReviewedAnswer {
+                picked: vec!["C".into()],
+                typed: None
+            }
+        );
+        // claude-agent-acp quotes the label and the typed text that contain ", ".
+        assert_eq!(
+            review_answer(
+                &with_separator,
+                r#"Lead sources, "Deeper, longer plan", "my own use first, then a product""#
+            ),
+            ReviewedAnswer {
+                picked: vec!["Lead sources".into(), "Deeper, longer plan".into()],
+                typed: Some("my own use first, then a product".into())
+            }
+        );
+        assert_eq!(
+            review_answer(&with_separator, r#"C, "unterminated"#),
             ReviewedAnswer {
                 picked: Vec::new(),
-                typed: Some("C".into())
+                typed: Some(r#"C, "unterminated"#.into())
             }
         );
     }
