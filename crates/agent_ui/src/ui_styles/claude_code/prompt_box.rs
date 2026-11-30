@@ -997,7 +997,7 @@ fn build_mode_menu(
                 .icon_color(Color::Muted)
                 .toggleable(IconPosition::End, is_selected)
                 .disabled(is_read_only)
-                .when_some(entry.description.clone(), |item, description| {
+                .when_some(entry.description, |item, description| {
                     item.documentation_aside(aside_side, move |_| {
                         Label::new(description.clone()).into_any_element()
                     })
